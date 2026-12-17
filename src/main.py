@@ -64,8 +64,8 @@ TG_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 OPENROUTER_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 GH_GIST_TOKEN = os.environ.get("GH_GIST_TOKEN", "").strip()   # PAT (scope gist) — bộ nhớ vô hạn
 
-OPENROUTER_BASE = (os.environ.get("OPENROUTER_BASE_URL") or "https://openrouter.ai/api/v1").rstrip("/")
-TEXT_MODEL = (os.environ.get("TEXT_MODEL") or "meta/muse-ember-1.1:free").strip()
+OPENROUTER_BASE = (os.environ.get("OPENROUTER_BASE_URL") or "https://api.sandbase.ai/v1").rstrip("/")
+TEXT_MODEL = (os.environ.get("TEXT_MODEL") or "deepseek/deepseek-v4.1-flash:free").strip()
 IMAGE_MODEL = (os.environ.get("IMAGE_MODEL") or "recraft/recraft-v4.1-flash-v2:free").strip()
 
 TEXT_TEMPERATURE = _env_num("TEXT_TEMPERATURE", 1.0, float)
