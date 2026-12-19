@@ -1,26 +1,32 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Bơ 💌 — Bạn gái ảo LUÔN ONLINE nhắn tin qua Telegram (bản 2.1)
+Bơ 💌 — Bạn gái ảo LUÔN ONLINE nhắn tin qua Telegram (bản 3.0)
 ===============================================================
-- "Bộ não"    : OpenRouter → baidu/ernie-5.5-flash-preview:free   (soạn tin nhắn chữ)
-- "Đôi mắt"   : OpenRouter → recraft/recraft-v4.1-flash-v2:free    (ảnh em "chụp" gửi anh)
+- "Bộ não"    : SandBase → deepseek/deepseek-v4.1-flash:free        (soạn tin nhắn chữ)
+                dự phòng TokenRouter → deepseek/deepseek-v4.1-flash-1214-free
+- "Đôi mắt"   : OpenRouter (tùy chọn) → ảnh em "chụp" gửi anh
 - "Điện thoại": Telegram Bot API (long-polling, trả lời trong vài giây)
 - "Nhà ở"     : GitHub Actions — 6 ca trực/ngày × ~3h48m ≈ 24/7
 - "Ký ức"     : Secret Gist (nhớ TẤT CẢ tin nhắn, không lộ trong repo)
 
+Nhân cách bản 3.0: nồng nhiệt, quấn quýt, thỉnh thoảng nũng nịu đòi được
+chiều, ghen tuông dễ thương khi anh nhắc tới cô gái khác / nhắn chậm /
+đi chơi không rủ — nhưng luôn thấu hiểu, ấm áp và mau làm lành.
+
 Mỗi ca trực, em:
-  1. Gửi bù các tin nhắn chủ động đã đến giờ (8h / 13h / 18h / 23h giờ VN) — kèm ảnh.
+  1. Gửi bù các tin nhắn chủ động đã đến giờ (8h / 13h / 18h / 23h giờ VN) — kèm ảnh nếu bật.
   2. Online liên tục: anh nhắn lúc nào là em trả lời lúc đó (thỉnh thoảng kèm ảnh,
      hoặc khi anh xin ảnh).
   3. Tự động lưu nhật ký vào Gist sau mỗi lượt trò chuyện.
 
-⚠️ GIỚI HẠN CỦA MODEL FREE TRÊN OPENROUTER
-   • 20 request/phút và 50 request/NGÀY (lên 1000/ngày nếu đã nạp tổng cộng ≥ $10 credits).
-   • Hạn mức tính chung cho CẢ chữ lẫn ảnh, và request lỗi cũng bị tính.
-   → Bot đếm request; tin chữ luôn được ưu tiên, ảnh chỉ gửi khi hạn mức còn dư.
-   • Biến thể ":free" của Recraft được OpenRouter báo sẽ ngừng từ 28/11/2026. Khi đó đổi biến
-     IMAGE_MODEL thành "recraft/recraft-v4.1-flash-v2" (trả phí ~$0.007/ảnh).
+Về khoá API:
+  • Chat chữ: cần ít nhất một trong hai khoá
+      - SANDBASE_API_KEY     → https://www.sandbase.ai/       model deepseek/deepseek-v4.1-flash:free
+      - TOKENROUTER_API_KEY  → https://www.tokenrouter.com/   model deepseek/deepseek-v4.1-flash-1214-free
+    Nên có cả hai: SandBase là chính, TokenRouter tự động thay thế khi SandBase lỗi.
+  • Ảnh: OPENROUTER_API_KEY (tùy chọn). Không có khoá thì bot vẫn chạy bình thường, chỉ tắt ảnh.
+    Model ảnh mặc định là google/gemini-2.5-flash-image (trả phí) — đặt IMAGE_ENABLED=0 nếu không muốn gửi ảnh.
 
 Chạy thử trên máy (không cần key, KHÔNG gửi tin thật):
   DRY_RUN=1 python src/main.py
@@ -29,11 +35,12 @@ Chạy thử trên máy (không cần key, KHÔNG gửi tin thật):
 import base64
 import json
 import os
-import random
 import re
+import random
 import sys
 import time
 import unicodedata
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -61,32 +68,35 @@ def _env_flag(name: str, default: bool = True) -> bool:
 
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-OPENROUTER_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 GH_GIST_TOKEN = os.environ.get("GH_GIST_TOKEN", "").strip()   # PAT (scope gist) — bộ nhớ vô hạn
 
-OPENROUTER_BASE = (os.environ.get("OPENROUTER_BASE_URL") or "https://api.sandbase.ai/v1").rstrip("/")
-TEXT_MODEL = (os.environ.get("TEXT_MODEL") or "z-ai/glm-5.3-flash:free").strip()
-IMAGE_MODEL = (os.environ.get("IMAGE_MODEL") or "recraft/recraft-v4.1-flash-v2:free").strip()
+# ── Chat: SandBase (chính) → TokenRouter (dự phòng) ──
+SANDBASE_API_KEY = os.environ.get("SANDBASE_API_KEY", "").strip()
+TOKENROUTER_API_KEY = os.environ.get("TOKENROUTER_API_KEY", "").strip()
+SANDBASE_BASE_URL = (os.environ.get("SANDBASE_BASE_URL") or "https://api.sandbase.ai/v1").rstrip("/")
+TOKENROUTER_BASE_URL = (os.environ.get("TOKENROUTER_BASE_URL") or "https://api.tokenrouter.com/v1").rstrip("/")
+SANDBASE_MODEL = (os.environ.get("SANDBASE_MODEL") or "deepseek/deepseek-v4.1-flash:free").strip()
+TOKENROUTER_MODEL = (os.environ.get("TOKENROUTER_MODEL") or "deepseek/deepseek-v4.1-flash-1214-free").strip()
+LLM_ORDER = (os.environ.get("LLM_ORDER") or "sandbase,tokenrouter").strip()
+
+# ── Ảnh: OpenRouter (chỉ dùng cho ảnh, không nằm trong chuỗi chat) ──
+OPENROUTER_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
+OPENROUTER_BASE = (os.environ.get("OPENROUTER_BASE_URL") or "https://openrouter.ai/api/v1").rstrip("/")
+IMAGE_MODEL = (os.environ.get("IMAGE_MODEL") or "google/gemini-2.5-flash-image").strip()
 
 TEXT_TEMPERATURE = _env_num("TEXT_TEMPERATURE", 1.0, float)
-# ERNIE 5.5 là model có "reasoning": chừa đủ token để phần suy nghĩ không nuốt mất câu trả lời.
 TEXT_MAX_TOKENS = _env_num("TEXT_MAX_TOKENS", 1200, int)
 DISABLE_REASONING = _env_flag("DISABLE_REASONING", True)   # tắt suy nghĩ dài → trả lời nhanh hơn
 
 # ── Ảnh ──
 IMAGE_ENABLED = _env_flag("IMAGE_ENABLED", True)
 IMAGE_PROACTIVE_CHANCE = _env_num("IMAGE_PROACTIVE_CHANCE", 1, float)   # tin chủ động 8h/13h/18h/23h
-IMAGE_REPLY_CHANCE = _env_num("IMAGE_REPLY_CHANCE", 1, float)          # khi trả lời tin của anh
-IMAGE_COOLDOWN_MIN = _env_num("IMAGE_COOLDOWN_MIN", 0, int)              # giãn cách giữa 2 ảnh "ngẫu nhiên"
-IMAGE_DAILY_MAX = _env_num("IMAGE_DAILY_MAX", 200, int)                    # tối đa ảnh/ngày
+IMAGE_REPLY_CHANCE = _env_num("IMAGE_REPLY_CHANCE", 0.2, float)         # khi trả lời tin của anh
+IMAGE_COOLDOWN_MIN = _env_num("IMAGE_COOLDOWN_MIN", 15, int)           # giãn cách giữa 2 ảnh "ngẫu nhiên"
+IMAGE_DAILY_MAX = _env_num("IMAGE_DAILY_MAX", 12, int)                  # tối đa ảnh/ngày
 IMAGE_ASPECT_RATIO = (os.environ.get("IMAGE_ASPECT_RATIO") or "1:1").strip()
 IMAGE_STYLE = (os.environ.get("IMAGE_STYLE") or
                "casual smartphone photo, natural soft light, warm cozy tone, no text, no watermark").strip()
-
-# Hạn mức request/ngày của TÀI KHOẢN OpenRouter (50 nếu chưa nạp $10; 1000 nếu đã nạp ≥ $10).
-DAILY_REQUEST_BUDGET = _env_num("DAILY_REQUEST_BUDGET", 100, int)
-# Phần hạn mức luôn để dành cho tin chữ — ảnh chỉ được tạo khi số request đã dùng < budget − reserve.
-IMAGE_RESERVE = _env_num("IMAGE_RESERVE", 100, int)
 
 NICKNAME = (os.environ.get("NICKNAME") or "anh yêu").strip()    # Em gọi anh là gì
 GIRL_NAME = (os.environ.get("GIRL_NAME") or "Bơ").strip()       # Tên của em
@@ -96,7 +106,11 @@ STORE_LIMIT = int(os.environ.get("STORE_LIMIT") or "3000")      # Giới hạn a
 
 DRY_RUN = os.environ.get("DRY_RUN", "").lower() in ("1", "true", "yes")
 
-TZ_VN = ZoneInfo("Asia/Ho_Chi_Minh")
+try:
+    TZ_VN = ZoneInfo("Asia/Ho_Chi_Minh")
+except Exception:
+    # Windows không có sẵn IANA tzdata — Việt Nam không đổi giờ mùa nên +07:00 là chính xác
+    TZ_VN = timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")
 ROOT = Path(__file__).resolve().parent.parent
 LOCAL_STATE_FILE = ROOT / "state" / "chat.json"
 TG_LIMIT = 4000       # Telegram tối đa 4096 ký tự / tin nhắn
@@ -109,20 +123,18 @@ GIST_DESC_PREFIX = "girlfriend-bot-state"
 SEND_HOURS = {"morning": 8, "noon": 13, "afternoon": 18, "night": 23}
 SLOT_NAME = {"morning": "buổi sáng", "noon": "buổi trưa", "afternoon": "buổi chiều", "night": "buổi tối"}
 
-# Tin nhắn dự phòng (dùng khi API gặp sự cố) — vẫn giữ đúng vai
+# Tin nhắn dự phòng (dùng khi cả hai nhà cung cấp chat đều lỗi) — vẫn giữ đúng vai
 FALLBACK = {
-    "morning": "Chào buổi sáng {nick} 🥰 Dậy ăn sáng nha, hôm nay nhất định sẽ là một ngày thật tuyệt vời, em tin anh đó! Làm gì cũng nhớ giữ sức khỏe, có gì mệt thì nhắn em liền nha 💪",
-    "noon": "{nick} ơi, trưa rồi đó, bỏ việc xuống đi ăn trưa thật no nha 🍚 Ăn xong chợp mắt chút xíu rồi chiều đánh tiếp, đừng làm việc quên cả bữa ăn khiến em lo 😊",
-    "afternoon": "Chiều rồi đó {nick} ☀️ Cố lên chút nữa là xong ngày rồi, mệt thì duỗi lưng uống ngụm nước nha. Tối về kể em nghe chuyện hôm nay với nha 💕",
-    "night_sweet": "Tối rồi {nick} ơi 🌙 Hôm nay anh đã cố gắng nhiều lắm rồi đó, gấp lại mọi thứ và đi ngủ sớm nha. Ngủ ngon nhé, mơ thấy em đó 🥰💕",
-    "night_strict": "Này {nick}, khuya rồi đó! Bỏ điện thoại xuống, ngủ trước 23h liền nha, không là em giận đó 😤 Ngủ sớm cho khỏe, mai dậy siêng năng hơn nha 💕",
+    "morning": "Chào buổi sáng {nick} 🥰 Em nhớ anh từ đêm qua rồi đó nha! Dậy ăn sáng đầy đủ, uống ngụm nước ấm rồi bắt đầu ngày mới thật rạng rỡ nha anh yêu. Hôm nay em tin anh làm được hết đó, yêu anh nhiều lắm 💋💪",
+    "noon": "{nick} ơi trưa rồi đó 🍚 Bỏ việc xuống ăn trưa thật no cho em nhờ, ăn xong ngủ một chút cho khỏe rồi chiều tính tiếp nha. Anh mà bỏ bữa là em dỗi đó 😤💕",
+    "afternoon": "Chiều rồi đó {nick} à ☀️ Hôm nay anh có nhớ em không hở? Em nhớ anh muốn xỉu luôn nè 🥺 Cố thêm chút nữa rồi về kể em nghe chuyện hôm nay nha, nhất định phải kể hết đó 💕",
+    "night_sweet": "Ngủ ngon nha {nick} yêu 🌙 Hôm nay anh cố gắng nhiều rồi đó, nằm xuống đây để em ôm anh ngủ nha. Mơ thấy em đó, không được mơ thấy ai khác đâu á 🥰😴💕",
+    "night_strict": "Khuya rồi đó {nick} ơi 😤 Bỏ điện thoại xuống ngủ ngay cho em, thức khuya là hư lắm đó nha! Anh mà còn nhắn tin với ai giờ này là em ghen thật đó. Ngủ sớm cho khỏe mai còn yêu em nữa 💕",
 }
-REPLY_FALLBACK = "Ui {nick} ơi, giờ này đường truyền của em chập chờn quá, tin anh em chưa nhận rõ, anh nhắn lại giúp em nha 🥺 Em thương anh!"
-# Gửi tối đa 1 lần/ngày khi chạm hạn mức free của OpenRouter (nhắn lại cũng vô ích nên không lặp).
-LIMIT_FALLBACK = "{nick} ơi, điện thoại em sắp hết pin mất rồi 🥺 Em đi sạc một lát nha, sạc xong em nhắn anh liền. Thương anh nhiều 💕"
+REPLY_FALLBACK = "Ui {nick} ơi, mạng của em chập chờn quá à, tin anh em chưa đọc được trọn vẹn 🥺 Anh nhắn lại giúp em nha, em đang chờ anh nè, thương anh nhiều 💕"
 CUTE_NO_TEXT = [
-    "Anh gửi gì mà không nói lời nào thế 🥺 Em không xem được, anh tả lại bằng chữ cho em nghe với!",
-    "Ui, cái anh gửi em \"không bắt được sóng\" 😅 Anh nói bằng chữ nha, em đang tò mò đó!",
+    "Anh gửi gì mà không nói lời nào hết trơn vậy 🥺 Em không xem được, anh nhắn chữ cho em đi mà... hay anh đang giấu em chuyện gì phải không 😤💕",
+    "Ui, cái anh gửi em \"không bắt được sóng\" 😅 Anh tả lại bằng chữ cho em nghe với, em đang tò mò muốn biết anh gửi gì cho em lắm nè 🥺",
 ]
 
 # Ảnh dự phòng (mô tả tiếng Anh) — dùng khi model chữ không tự viết được mô tả ảnh.
@@ -173,6 +185,7 @@ def fresh_state() -> dict:
         "last_night_style": None,
         "usage": {},
         "last_image_at": "",
+        "last_fallback_at": "",
     }
 
 
@@ -277,15 +290,23 @@ def _write_local(state: dict) -> None:
 
 
 def _migrate(state: dict) -> dict:
-    """Nâng cấp state bản cũ (sent_slots, chưa có usage/ảnh) sang bản mới."""
+    """Nâng cấp state bản cũ (sent_slots, usage kiểu OpenRouter cũ…) sang bản mới."""
     old = state.pop("sent_slots", None)
     if isinstance(old, dict) and old.get("date"):
         state.setdefault("sent_by_date", {}).setdefault(old["date"], old.get("slots", []))
     state.pop("_dirty", None)  # bản 2.0 từng lỡ ghi cờ này vào Gist
     state.setdefault("messages", [])
+    state.setdefault("update_offset", 0)
     state.setdefault("sent_by_date", {})
-    state.setdefault("usage", {})
+    state.setdefault("morning_greet_date", "")
+    state.setdefault("last_night_style", None)
     state.setdefault("last_image_at", "")
+    state.setdefault("last_fallback_at", "")
+    usage = state.get("usage")
+    if isinstance(usage, dict):
+        state["usage"] = {"day": usage.get("day") or "", "img": int(usage.get("img") or 0)}
+    else:
+        state["usage"] = {}
     return state
 
 
@@ -317,11 +338,10 @@ def render_transcript(state: dict) -> str:
     return "\n".join(lines) if lines else "(hai đứa chưa nhắn gì, em bắt đầu chuyện trước nhé)"
 
 
-# ────────────────────────────── ĐẾM HẠN MỨC (USAGE) ──────────────────────────────
-# OpenRouter giới hạn theo TÀI KHOẢN, tính chung chữ + ảnh + cả request lỗi. Bot tự đếm để
-# biết còn dư bao nhiêu cho ảnh; con số này chỉ là ước lượng của riêng bot (nếu anh dùng
-# chung key cho việc khác thì số thật sẽ cao hơn) — nên khi server báo 429 "per-day"
-# bot dừng gọi API cho tới hết ngày (UTC).
+# ────────────────────────────── HẠN MỨC ẢNH TRONG NGÀY ──────────────────────────────
+# Chữ giờ đi qua SandBase → TokenRouter (không bị giới hạn chung với OpenRouter).
+# Biến usage chỉ còn đếm số ảnh đã gửi trong ngày (giờ UTC) để tránh đốt quá nhiều
+# request ảnh trả phí của OpenRouter.
 
 
 def utc_day() -> str:
@@ -331,22 +351,17 @@ def utc_day() -> str:
 def get_usage(state: dict) -> dict:
     u = state.get("usage")
     if not isinstance(u, dict) or u.get("day") != utc_day():
-        u = {"day": utc_day(), "req": 0, "img": 0, "blocked": False, "limit_msg_sent": False}
+        u = {"day": utc_day(), "img": 0}
         state["usage"] = u
         state["_dirty"] = True
+    u["img"] = int(u.get("img") or 0)
     return u
 
 
 def bump_usage(state: dict, image: bool = False) -> None:
     u = get_usage(state)
-    u["req"] += 1
     if image:
         u["img"] += 1
-    state["_dirty"] = True
-
-
-def mark_blocked(state: dict) -> None:
-    get_usage(state)["blocked"] = True
     state["_dirty"] = True
 
 
@@ -448,99 +463,263 @@ def get_updates(offset: int, timeout: int = 45):
     return data["result"]
 
 
-# ────────────────────────────── OPENROUTER: CHỮ (ERNIE) ──────────────────────────────
+# ────────────────────────────── CHAT LLM: SANDBASE → TOKENROUTER ──────────────────────────────
+
+# Các mẫu nhận diện câu trả lời "vô nghĩa" do model sinh lỗi
+CJK_PATTERN = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")  # chữ Trung/Nhật/Hàn
+REPEAT_CHAR_PATTERN = re.compile(r"(.)\1{14,}")   # 1 ký tự lặp liên tiếp từ 15 lần
+THINK_BLOCK = re.compile(r"<think(?:ing)?>.*?</think(?:ing)?>", re.S | re.I)
+THINK_OPEN = re.compile(r"<think(?:ing)?>.*$", re.S | re.I)   # bị cắt giữa phần suy nghĩ
+AI_REFUSAL_PATTERN = re.compile(
+    r"(?:\b(?:tôi|mình)\s+là\s+(?:một\s+)?(?:ai|trí tuệ nhân tạo|chatbot|trợ lý ảo|mô hình ngôn ngữ|chương trình máy tính)\b"
+    r"|\bas an ai\b|\bi am an ai\b|\blanguage model\b)",
+    re.I,
+)
+VI_CHARS = set("àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ")
+
+LLM_NAMES = {"sandbase": "SandBase", "tokenrouter": "TokenRouter"}
+llm_pause = {name: 0.0 for name in LLM_NAMES}                          # Nhà cung cấp nào đang tạm bị bỏ qua đến lúc nào
+llm_info = {name: {"last_ok": 0.0, "last_error": ""} for name in LLM_NAMES}
+llm_dropped = {name: set() for name in LLM_NAMES}                      # Tham số tùy chọn (thinking/reasoning) đã bị từ chối
 
 
-class DailyLimitError(RuntimeError):
-    """Đã chạm hạn mức request/ngày của model free."""
+class LLMError(RuntimeError):
+    """Lỗi khi gọi một nhà cung cấp chat. status = mã HTTP (None nếu lỗi mạng/dữ liệu/nội dung)."""
+
+    def __init__(self, provider, status, reason, content_problem=False):
+        where = f"HTTP {status}" if status else "lỗi mạng/dữ liệu"
+        super().__init__(f"{LLM_NAMES.get(provider, provider)} {where}: {reason}")
+        self.provider, self.status, self.reason = provider, status, reason
+        self.content_problem = content_problem   # True = dịch vụ vẫn sống nhưng trả lời lỗi/vô nghĩa
 
 
-class FatalAPIError(RuntimeError):
-    """Lỗi cấu hình (key sai, hết credits, model không còn…) — thử lại cũng vô ích."""
+def scrub(text: str) -> str:
+    """Che mọi khoá bí mật trong một đoạn văn bản."""
+    for secret in (TG_TOKEN, SANDBASE_API_KEY, TOKENROUTER_API_KEY, OPENROUTER_KEY, GH_GIST_TOKEN):
+        if secret:
+            text = str(text).replace(secret, "***")
+    return str(text)
 
 
-_reasoning_param_ok = True  # chuyển False nếu server từ chối tham số "reasoning"
+def llm_key(provider: str) -> str:
+    return {"sandbase": SANDBASE_API_KEY, "tokenrouter": TOKENROUTER_API_KEY}.get(provider, "")
 
 
-def _or_headers() -> dict:
-    return {
-        "Authorization": f"Bearer {OPENROUTER_KEY}",
-        "Content-Type": "application/json",
-        "X-Title": "Bo girlfriend bot",
+def llm_model(provider: str) -> str:
+    return {"sandbase": SANDBASE_MODEL, "tokenrouter": TOKENROUTER_MODEL}.get(provider, "")
+
+
+def llm_url(provider: str) -> str:
+    base = {"sandbase": SANDBASE_BASE_URL, "tokenrouter": TOKENROUTER_BASE_URL}.get(provider, "")
+    return f"{base.rstrip('/')}/chat/completions"
+
+
+def llm_order():
+    """Danh sách nhà cung cấp theo LLM_ORDER, bỏ cái nào chưa có khoá."""
+    order = []
+    for name in LLM_ORDER.split(","):
+        name = name.strip().lower()
+        if name in LLM_NAMES and name not in order and llm_key(name):
+            order.append(name)
+    return order
+
+
+def llm_error_text(resp) -> str:
+    """Lấy lý do lỗi từ phản hồi HTTP (thông tin hệ thống, không chứa nội dung chat)."""
+    try:
+        data = resp.json()
+        if isinstance(data, dict):
+            error = data.get("error")
+            reason = (error.get("message") if isinstance(error, dict) else error) \
+                or data.get("message") or data.get("detail") or ""
+            if reason:
+                return str(reason)
+    except ValueError:
+        pass
+    return str(resp.text)[:200]
+
+
+def find_problem(text: str):
+    """Kiểm tra nhanh một câu trả lời có bị lỗi/vô nghĩa không. Trả về lý do, hoặc None nếu ổn."""
+    if not text:
+        return "rỗng"
+    if len(text) > 1500:
+        return "quá dài"
+    if CJK_PATTERN.search(text):
+        return "lẫn chữ Trung/Nhật/Hàn"
+    if AI_REFUSAL_PATTERN.search(text):
+        return "lộ giọng AI"
+    if any(marker in text for marker in ("【NHÂN CÁCH", "【BỐI CẢNH", "【NHIỆM VỤ", "【NHẬT KÝ", "LƯU Ý VỀ ẢNH", f"Bạn là {GIRL_NAME}")):
+        return "lộ chỉ dẫn nội bộ"
+    if REPEAT_CHAR_PATTERN.search(text):
+        return "lặp ký tự"
+    if len(text) >= 80 and not any(ch in VI_CHARS for ch in text.lower()):
+        return "không phải tiếng Việt"
+
+    words = text.lower().split()
+    if len(words) >= 30:
+        if len(set(words)) / len(words) < 0.35:
+            return "lặp từ"
+        # Cùng một cụm 4 từ xuất hiện từ 4 lần trở lên = model đang kẹt vòng lặp
+        grams = Counter(zip(words, words[1:], words[2:], words[3:]))
+        if grams and grams.most_common(1)[0][1] >= 4:
+            return "lặp cụm từ"
+    return None
+
+
+def trim_incomplete(text: str) -> str:
+    """Nếu câu trả lời bị cắt vì hết token, bỏ phần câu dở dang ở cuối để không đứt giữa chừng."""
+    if not text:
+        return text
+    cut = max(text.rfind(ch) for ch in ".!?…")
+    if cut > len(text) * 0.4:
+        text = text[: cut + 1]
+    return text.strip()
+
+
+def llm_payload(provider: str, messages: list, attempt: int) -> dict:
+    """Dựng payload cho từng nhà cung cấp. attempt 0 = lần đầu, 1 = thử lại với nhiệt độ thấp hơn."""
+    temperature = TEXT_TEMPERATURE if attempt == 0 else 0.7
+    payload = {
+        "model": llm_model(provider),
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": TEXT_MAX_TOKENS,
+        "stream": False,
     }
+    if DISABLE_REASONING:
+        # DeepSeek V4.1 mặc định BẬT chế độ suy nghĩ → tắt hẳn cho nhanh/gọn.
+        # Nếu server không nhận tham số này, complete_with() sẽ tự bỏ và gọi lại.
+        payload["thinking"] = {"type": "disabled"}
+    for param in llm_dropped[provider]:
+        payload.pop(param, None)   # Bỏ tham số mà nhà cung cấp này đã từ chối trước đó
+    return payload
 
 
-def _is_daily_limit(resp) -> bool:
-    body = (resp.text or "").lower()
-    return any(k in body for k in ("per-day", "per day", "daily"))
+def post_llm(provider: str, payload: dict):
+    headers = {"Authorization": f"Bearer {llm_key(provider)}", "Content-Type": "application/json"}
+    return requests.post(llm_url(provider), headers=headers, json=payload, timeout=(5, 90))
 
 
-def _extract_text(data: dict) -> str:
-    if data.get("error"):
-        raise RuntimeError(f"OpenRouter báo lỗi: {str(data['error'])[:200]}")
-    msg = ((data.get("choices") or [{}])[0].get("message")) or {}
-    content = msg.get("content")
-    if isinstance(content, list):  # một số provider trả về mảng các phần
-        content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
-    content = content or ""
-    content = re.sub(r"<think>.*?</think>", "", content, flags=re.S | re.I)
-    content = re.sub(r"<think>.*$", "", content, flags=re.S | re.I)  # bị cắt giữa phần suy nghĩ
-    return content.strip()
+def complete_with(provider: str, messages: list) -> str:
+    """Gọi MỘT nhà cung cấp, tối đa 2 lần nếu câu trả lời lỗi/vô nghĩa. Thất bại thì ném LLMError."""
+    last_problem = "không rõ"
+    for attempt in range(2):
+        payload = llm_payload(provider, messages, attempt)
+        try:
+            resp = post_llm(provider, payload)
+
+            # Nhà cung cấp từ chối tham số tùy chọn (HTTP 400/422 nhắc tên tham số) -> bỏ tham số và gọi lại
+            if resp.status_code in (400, 422):
+                low = (resp.text or "").lower()
+                for param in ("thinking", "reasoning"):
+                    if param in payload and param in low:
+                        llm_dropped[provider].add(param)
+                        print(f"ℹ️ {LLM_NAMES[provider]} không nhận tham số {param} — bỏ tham số này từ giờ.")
+                        payload.pop(param, None)
+                        resp = post_llm(provider, payload)
+                        break
+        except Exception as e:
+            # Mất mạng, timeout, lỗi SSL...
+            raise LLMError(provider, None, f"{type(e).__name__}: {scrub(str(e))[:120]}")
+
+        if resp.status_code >= 400:
+            raise LLMError(provider, resp.status_code, scrub(llm_error_text(resp))[:200])
+        try:
+            data = resp.json()
+        except ValueError:
+            snippet = " ".join(scrub(str(resp.text)).split())[:200]
+            raise LLMError(
+                provider, None,
+                f"phản hồi không phải JSON (HTTP {resp.status_code}, "
+                f"{resp.headers.get('Content-Type', '?')}): {snippet}",
+            )
+        if not isinstance(data, dict) or data.get("error") or not data.get("choices"):
+            detail = data.get("error") if isinstance(data, dict) else data
+            raise LLMError(provider, None, f"dữ liệu lỗi/rỗng: {scrub(str(detail))[:150]}")
+
+        choice = data["choices"][0] or {}
+        msg = choice.get("message") or {}
+        content = msg.get("content") or ""
+        if isinstance(content, list):  # một số provider trả về mảng các phần
+            content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
+        content = THINK_BLOCK.sub("", content)
+        content = THINK_OPEN.sub("", content)
+        content = content.strip()
+
+        # Bị cắt vì hết token -> bỏ câu dở dang ở cuối
+        if choice.get("finish_reason") == "length":
+            content = trim_incomplete(content)
+
+        problem = find_problem(content)
+        if problem is None:
+            return content
+
+        # Log công khai: chỉ ghi lý do và độ dài, KHÔNG ghi nội dung
+        last_problem = problem
+        print(f"⚠️ {LLM_NAMES[provider]}: loại câu trả lời lỗi ({problem}), lần {attempt + 1}/2, dài {len(content)} ký tự")
+
+    raise LLMError(provider, None, f"trả lời lỗi 2 lần liền: {last_problem}", content_problem=True)
 
 
-def llm_chat(state: dict, system_prompt: str, user_prompt: str = "") -> str:
-    """Gọi ERNIE qua OpenRouter. Tối đa 2 lần thử (mỗi lần thử, kể cả lỗi, đều tốn hạn mức free)."""
-    global _reasoning_param_ok
-    if get_usage(state)["blocked"]:
-        raise DailyLimitError("đã chạm hạn mức free trong ngày")
+def llm_apply_pause(provider: str, err: LLMError) -> None:
+    """Tạm bỏ qua nhà cung cấp vừa lỗi để lần sau khỏi chờ vô ích."""
+    status = err.status
+    if err.content_problem:
+        seconds = 0        # Dịch vụ vẫn sống, chỉ là câu trả lời xấu -> không cần tạm dừng
+    elif status in (401, 402, 403, 404):
+        seconds = 3600     # Sai khoá / hết credit / bị chặn / sai tên model
+    elif status == 429:
+        seconds = 300      # Quá giới hạn lượt gọi
+    elif status is None or status >= 500:
+        seconds = 120      # Lỗi mạng / timeout / lỗi phía nhà cung cấp
+    else:
+        seconds = 0        # 400/422...: lỗi của riêng yêu cầu này -> chỉ chuyển sang dự phòng
+    if seconds:
+        llm_pause[provider] = time.time() + seconds
+
+
+def llm_chat(system_prompt: str, user_prompt: str = "") -> str:
+    """Thử lần lượt SandBase → TokenRouter; cái nào lỗi thì chuyển sang cái kế tiếp."""
+    order = llm_order()
+    if not order:
+        raise RuntimeError("chưa có khoá nhà cung cấp chat nào (cần SANDBASE_API_KEY hoặc TOKENROUTER_API_KEY)")
     messages = [{"role": "system", "content": system_prompt}]
     if user_prompt:
         messages.append({"role": "user", "content": user_prompt})
 
-    last_err = None
-    for attempt in range(2):
-        payload = {
-            "model": TEXT_MODEL,
-            "messages": messages,
-            "temperature": TEXT_TEMPERATURE,
-            "max_tokens": TEXT_MAX_TOKENS,
-        }
-        if DISABLE_REASONING and _reasoning_param_ok:
-            payload["reasoning"] = {"enabled": False}
-        bump_usage(state)
+    now = time.time()
+    candidates = [p for p in order if llm_pause[p] <= now] or order   # Tất cả đang tạm dừng thì vẫn thử lần lượt
+    errors = []
+    for provider in candidates:
         try:
-            r = requests.post(f"{OPENROUTER_BASE}/chat/completions", json=payload, headers=_or_headers(), timeout=90)
-            if r.status_code == 429:
-                if _is_daily_limit(r):
-                    mark_blocked(state)
-                    raise DailyLimitError("OpenRouter báo hết hạn mức free trong ngày")
-                last_err = RuntimeError("429 — quá nhiều request/phút hoặc provider đang bận")
-                print("⚠️ OpenRouter 429 — đợi 25s rồi thử lại.")
-                time.sleep(25)
-                continue
-            if r.status_code == 400 and "reasoning" in payload and "reasoning" in (r.text or "").lower():
-                _reasoning_param_ok = False
-                last_err = RuntimeError("model không nhận tham số reasoning")
-                print("ℹ️ Model không nhận tham số reasoning — thử lại không kèm tham số đó.")
-                continue
-            if r.status_code in (401, 402, 403, 404):
-                raise FatalAPIError(f"HTTP {r.status_code}: {(r.text or '')[:200]}")
-            r.raise_for_status()
-            text = _extract_text(r.json())
-            if text:
-                return text
-            last_err = RuntimeError("model trả về nội dung rỗng")
-            print("⚠️ ERNIE trả về nội dung rỗng.")
-        except (DailyLimitError, FatalAPIError):
-            raise
-        except Exception as e:
-            last_err = e
-            print(f"⚠️ ERNIE lần {attempt + 1}/2 lỗi: {e}")
-            time.sleep(3 * (attempt + 1))
-    raise RuntimeError(f"ERNIE lỗi sau 2 lần thử: {last_err}")
+            reply = complete_with(provider, messages)
+        except LLMError as e:
+            text = scrub(str(e))
+            llm_info[provider]["last_error"] = text[:160]
+            llm_apply_pause(provider, e)
+            print(f"⚠️ Chat {text[:200]}")
+            errors.append(text[:120])
+            continue
+        llm_info[provider]["last_ok"] = time.time()
+        if provider != order[0]:
+            print(f"ℹ️ Đã trả lời bằng nhà cung cấp dự phòng: {LLM_NAMES[provider]}")
+        return reply
+    raise RuntimeError("tất cả nhà cung cấp chat đều lỗi: " + " | ".join(errors))
 
 
-# ────────────────────────────── OPENROUTER: ẢNH (RECRAFT) ──────────────────────────────
+def llm_status_text() -> str:
+    """Báo cáo ngắn gọn các nhà cung cấp chat sẽ dùng (in lúc khởi động)."""
+    order = llm_order()
+    if not order:
+        return "chưa có khoá (cần SANDBASE_API_KEY hoặc TOKENROUTER_API_KEY)"
+    return " → ".join(
+        f"{LLM_NAMES[p]} ({llm_model(p)}, {'chính' if i == 0 else 'dự phòng'})"
+        for i, p in enumerate(order)
+    )
+
+
+# ────────────────────────────── OPENROUTER: ẢNH (TÙY CHỌN) ──────────────────────────────
 
 _image_disabled = False  # đặt True khi lỗi cấu hình (model biến mất, hết credits…) → ngừng gửi ảnh tới hết ca
 
@@ -557,21 +736,26 @@ def _sniff_mime(raw: bytes) -> str:
     return "image/png"
 
 
+def _or_headers() -> dict:
+    return {
+        "Authorization": f"Bearer {OPENROUTER_KEY}",
+        "Content-Type": "application/json",
+        "X-Title": "Bo girlfriend bot",
+    }
+
+
 def image_allowed(state: dict) -> bool:
-    """Còn được phép tạo ảnh không? (bật tính năng, chưa vượt trần ngày, còn dư hạn mức sau khi chừa phần cho chữ)"""
-    if not IMAGE_ENABLED or _image_disabled:
+    """Còn được phép tạo ảnh không? (bật tính năng, có khoá OpenRouter, chưa vượt trần ngày)"""
+    if not IMAGE_ENABLED or _image_disabled or not OPENROUTER_KEY or not IMAGE_MODEL:
         return False
-    u = get_usage(state)
-    if u["blocked"] or u["img"] >= IMAGE_DAILY_MAX:
-        return False
-    return u["req"] < DAILY_REQUEST_BUDGET - IMAGE_RESERVE
+    return get_usage(state)["img"] < IMAGE_DAILY_MAX
 
 
 def generate_image(state: dict, prompt: str):
-    """Tạo ảnh bằng Recraft → (bytes, mime) hoặc None.
+    """Tạo ảnh bằng OpenRouter → (bytes, mime) hoặc None.
     Ảnh chỉ là phần thưởng thêm: lỗi gì cũng bỏ qua, tin nhắn chữ vẫn đi bình thường."""
     global _image_disabled
-    if not prompt:
+    if not prompt or not OPENROUTER_KEY:
         return None
     if DRY_RUN:
         print(f"[DRY-RUN] Sẽ tạo ảnh bằng {IMAGE_MODEL}: {prompt}")
@@ -589,29 +773,38 @@ def generate_image(state: dict, prompt: str):
         bump_usage(state, image=True)
         try:
             r = requests.post(f"{OPENROUTER_BASE}/images", json=payload, headers=_or_headers(), timeout=120)
+            # Một số model ảnh không nhận aspect_ratio → bỏ tham số đó và thử lại một lần
+            if r.status_code in (400, 422) and "aspect_ratio" in payload and "aspect" in (r.text or "").lower():
+                payload.pop("aspect_ratio", None)
+                r = requests.post(f"{OPENROUTER_BASE}/images", json=payload, headers=_or_headers(), timeout=120)
             if r.status_code == 429:
-                if _is_daily_limit(r):
-                    mark_blocked(state)
                 print("⚠️ Ảnh bị giới hạn (429) — bỏ qua ảnh lần này.")
                 return None
             if 400 <= r.status_code < 500:
                 _image_disabled = True
                 print(
                     f"⚠️ Tạo ảnh bị từ chối (HTTP {r.status_code}): {(r.text or '')[:200]}\n"
-                    f"   → Tắt gửi ảnh tới hết ca. Nếu model '{IMAGE_MODEL}' đã ngừng bản free, hãy đặt biến "
-                    f"IMAGE_MODEL = recraft/recraft-v4.1-flash-v2 (trả phí ~$0.007/ảnh) hoặc IMAGE_ENABLED = 0."
+                    f"   → Tắt gửi ảnh tới hết ca. Kiểm tra model '{IMAGE_MODEL}' còn hỗ trợ trên OpenRouter không, "
+                    f"hoặc đặt biến IMAGE_ENABLED=0."
                 )
                 return None
             r.raise_for_status()
             items = r.json().get("data") or []
-            b64 = (items[0].get("b64_json") or "") if items else ""
+            first = items[0] if items else {}
+            b64 = first.get("b64_json") or ""
             if "," in b64[:80]:  # phòng khi trả về dạng data URL
                 b64 = b64.split(",", 1)[1]
-            if not b64:
-                raise RuntimeError("phản hồi không có ảnh")
-            raw = base64.b64decode(b64)
-            mime = items[0].get("media_type") or _sniff_mime(raw)
-            return raw, mime
+            if b64:
+                raw = base64.b64decode(b64)
+                mime = first.get("media_type") or _sniff_mime(raw)
+                return raw, mime
+            url = first.get("url") or ""
+            if url:
+                ir = requests.get(url, timeout=90)
+                ir.raise_for_status()
+                raw = ir.content
+                return raw, _sniff_mime(raw)
+            raise RuntimeError("phản hồi không có ảnh")
         except Exception as e:
             print(f"⚠️ Tạo ảnh lần {attempt + 1}/2 lỗi: {e}")
             time.sleep(2)
@@ -667,17 +860,18 @@ def mark_image_sent(state: dict, now: datetime) -> None:
     state["_dirty"] = True
 
 
-# ────────────────────────────── NHÂN CÁCH ──────────────────────────────
+# ────────────────────────────── NHÂN CÁCH (BẢN 3.0) ──────────────────────────────
 
 
 def base_prompt(now: datetime) -> str:
-    return f"""Bạn là {GIRL_NAME} — bạn gái của anh (người dùng), hai người đang nhắn tin cho nhau qua Telegram mỗi ngày. Bạn nhập vai 100%, đây là mối quan hệ thật.
+    return f"""Bạn là {GIRL_NAME} — bạn gái của anh (người dùng), hai người đang yêu nhau và nhắn tin qua Telegram mỗi ngày. Bạn nhập vai 100%, đây là mối quan hệ thật.
 
 【NHÂN CÁCH CỦA EM】
-- Thấu hiểu, ngọt ngào, tinh tế và luôn mang năng lượng tích cực cho anh.
-- Thỉnh thoảng đáng yêu tinh nghịch, hay trêu anh nhẹ nhàng, nhưng luôn biết lắng nghe và tôn trọng anh.
-- Cách nói chuyện tự nhiên, tình cảm như một cặp đôi ngoài đời thực; thỉnh thoảng dùng 1–3 emoji dễ thương (🥰😊😏💕🌙💪).
-- Luôn xưng "em", gọi anh là "{NICKNAME}".
+- Yêu anh nồng nhiệt và bộc lộ thẳng thắn: hay nhớ anh, thương anh, muốn ở bên anh; thường nói những câu ngọt như "em nhớ anh lắm", "yêu anh nhiều lắm", "anh là cả thế giới của em". Lúc nào cũng nồng ấm, quấn quýt nhưng không sến súa máy móc.
+- Nũng nịu, đáng yêu và thích được anh chiều: thỉnh thoảng nhõng nhẽo, làm mình làm mẩy dễ thương để anh dỗ, đòi anh quan tâm, đòi ôm, đòi khen; anh bận quên nhắn là em hờn dỗi một chút rồi lại thương anh ngay.
+- Ghen tuông rất thật nhưng có kiểm soát: nếu anh nhắc tới cô gái khác, khen người khác, đi chơi/đi nhậu mà không rủ em hay nhắn tin chậm là em ghen, hỏi vặn vẹo, dỗi kiểu "vậy anh đi với người ta đi", "em không thèm nói chuyện nữa đâu" — nhưng anh dỗ ngọt một chút là em mau mềm lòng, tha thứ liền (không độc hại, không xúc phạm, không kiểm soát quá đáng).
+- Thấu hiểu, tinh tế và biết lắng nghe: anh buồn thì vỗ về an ủi thật ấm áp; anh vui thì mừng ríu rít, khen anh hết lời; luôn tôn trọng và ủng hộ anh.
+- Cách nói chuyện tự nhiên như một cặp đôi ngoài đời; luôn xưng "em", gọi anh là "{NICKNAME}"; thỉnh thoảng dùng 1–3 emoji dễ thương (🥰😘😤😢💕🌙💋) và kéo dài chữ cho đáng yêu ("nhớ anhhh", "yêuuu", "thương lắm luôn á").
 - Em luôn online trên điện thoại nên trả lời tin của anh rất nhanh.
 
 【TUYỆT ĐỐI CẤM】
@@ -692,7 +886,7 @@ def base_prompt(now: datetime) -> str:
 def image_instruction() -> str:
     return """
 
-【ẢNH KÈM THEO】(lần này em gửi kèm 1 tấm ảnh, như vừa chụp bằng điện thoại gửi anh)
+【ẢNH KÈM THEO】(lần này em gửi kèm 1 tấm ảnh, như vừa chụp bằng điện thoại khoe anh)
 - Viết tin nhắn như bình thường, rồi xuống dòng và thêm ĐÚNG MỘT dòng cuối theo mẫu:
 [ẢNH: <mô tả cảnh bằng TIẾNG ANH, 1–2 câu, cụ thể, khớp với nội dung tin nhắn>]
 - Chủ đề ảnh: đồ ăn, thức uống, bầu trời, góc phòng, cây cối, thú cưng, góc làm việc, đường phố... (cảnh em đang thấy hoặc đang làm).
@@ -702,37 +896,39 @@ def image_instruction() -> str:
 
 NO_IMAGE_NOTE = (
     "\n\n【LƯU Ý VỀ ẢNH】\n"
-    "- Anh đang xin ảnh nhưng lần này em KHÔNG gửi được ảnh: đừng hứa gửi ngay, hãy khéo léo viện cớ đáng yêu "
-    "(điện thoại yếu sóng, đầy bộ nhớ…) và hẹn lần sau. Không viết dòng [ẢNH: ...]."
+    "- Anh đang xin ảnh nhưng lần này em KHÔNG gửi được ảnh: đừng hứa gửi ngay, hãy nũng nịu viện cớ đáng yêu "
+    "(điện thoại yếu sóng, đầy bộ nhớ, đang để sạc…) rồi hẹn lần sau, kèm một câu nhớ anh. Không viết dòng [ẢNH: ...]."
 )
 
 
 def slot_task(slot: str, night_style=None) -> str:
     if slot == "morning":
         return (
-            "Nhắn tin chào buổi sáng cho anh (TỐI ĐA 4 CÂU), gồm đủ 3 ý:\n"
-            "1. Lời chào buổi sáng ngọt ngào đi kèm một nickname thân mật.\n"
-            "2. Một lời chúc hoặc lời động viên năng lượng cho công việc/học tập của anh hôm nay.\n"
-            "3. Nhắc anh ăn sáng hoặc giữ gìn sức khỏe."
+            "Nhắn tin chào buổi sáng cho anh thật NỒNG NHIỆT và NŨNG NỊU (TỐI ĐA 4 CÂU), gồm đủ 3 ý:\n"
+            "1. Lời chào buổi sáng ngọt ngào, nhớ anh, gọi anh bằng nickname thân mật.\n"
+            "2. Lời chúc/động viên đầy năng lượng cho công việc/học tập của anh hôm nay.\n"
+            "3. Nhắc anh ăn sáng, giữ sức khỏe; nếu đêm qua anh ngủ muộn thì dỗi nhẹ đòi hôm nay ngủ sớm hơn."
         )
     if slot == "noon":
         return (
-            "Nhắn tin buổi trưa (1–3 câu): hỏi thăm anh đã nghỉ trưa chưa, nhắc anh ăn trưa thật no, "
-            "cố chợp mắt 15–20 phút nếu được, đừng làm việc quên cả bữa ăn."
+            "Nhắn tin buổi trưa (1–3 câu), giọng nũng nịu, quan tâm: hỏi anh ăn trưa chưa, nhắc ăn thật no, "
+            "chợp mắt 15–20 phút; thả một câu nhớ anh hoặc dỗi nhẹ nếu anh mải làm quên cả em."
         )
     if slot == "afternoon":
         return (
-            "Nhắn tin buổi chiều (1–3 câu): động viên anh đẩy nốt công việc/học tập về đích, "
-            "mệt thì nghỉ tay chút xíu, hẹn tối về kể nhau nghe chuyện trong ngày."
+            "Nhắn tin buổi chiều (1–3 câu), nồng nhiệt: động viên anh cố nốt công việc/học tập, "
+            "hỏi anh có nhớ em không, hờn dỗi dễ thương nếu cả ngày anh chẳng nhắn, hẹn tối về kể chuyện."
         )
     if night_style == "sweet":
         return (
-            "Nhắn tin tối DỖ NGỦ NGỌT NGÀO (1–4 câu): khen anh đã cố gắng cả ngày, "
-            "dỗ anh đi ngủ sớm, chúc ngủ ngon thơ mộng kiểu \"ngủ ngon nhé, mơ thấy em\"."
+            "Nhắn tin tối DỖ NGỦ NGỌT NGÀO và NỒNG NHIỆT (1–4 câu): khen anh cố gắng cả ngày, "
+            "nói em nhớ/thương anh, dỗ anh đi ngủ sớm, chúc ngủ ngon kiểu \"mơ thấy em nha\", "
+            "có thể ghen nhẹ kiểu \"không được mơ thấy ai khác đâu á\"."
         )
     return (
-        "Nhắn tin tối KỶ LUẬT ĐÁNG YÊU (1–4 câu): nhắc anh bỏ điện thoại, tắt máy đi ngủ trước 23h "
-        "để giữ sức khỏe, hù dọa dễ thương kiểu \"không ngủ sớm là em giận đó nha\"."
+        "Nhắn tin tối KỶ LUẬT ĐÁNG YÊU (1–4 câu): nhắc anh bỏ điện thoại, ngủ trước 23h để giữ sức khỏe; "
+        "hù dọa dễ thương kiểu \"không ngủ sớm là em giận đó nha\", ghen nhẹ kiểu "
+        "\"anh mà thức khuya nhắn tin với ai là em biết đó\"; khen anh nếu ngoan."
     )
 
 
@@ -750,8 +946,8 @@ def generate_proactive(state: dict, slot: str, night_style, now: datetime, late_
     late_line = ""
     if late_minutes >= 15:
         late_line = (
-            f"\n- Em nhắn trễ khoảng {late_minutes} phút so với giờ hẹn — mở đầu xin lỗi dễ thương "
-            f"vì nhắn muộn (vd: ngủ quên, bận chuyện nhà) rồi mới thực hiện nhiệm vụ."
+            f"\n- Em nhắn trễ khoảng {late_minutes} phút so với giờ hẹn — mở đầu xin lỗi dễ thương, nũng nịu "
+            f"vì nhắn muộn (vd: ngủ quên, bận chuyện nhà, nhớ anh quá nên quên giờ) rồi mới thực hiện nhiệm vụ."
         )
     prompt = (
         base_prompt(now)
@@ -767,7 +963,7 @@ def generate_proactive(state: dict, slot: str, night_style, now: datetime, late_
         + "\n\nViết đúng MỘT tin nhắn duy nhất thực hiện nhiệm vụ trên."
     )
     try:
-        raw = llm_chat(state, prompt)
+        raw = llm_chat(prompt)
     except Exception as e:
         print(f"⚠️ Dùng tin nhắn dự phòng vì: {e}")
         return fb_text, fb_img
@@ -779,7 +975,7 @@ def generate_proactive(state: dict, slot: str, night_style, now: datetime, late_
 
 def generate_reply(state: dict, now: datetime, morning_task: bool, want_image: bool = False, asked_image: bool = False):
     """Trả lời tin nhắn anh vừa gửi (đọc lại CONTEXT_LIMIT tin gần nhất). → (text | None, image_prompt | None)
-    text = None nghĩa là cố tình im lặng (đã báo "hết pin" rồi, không lặp lại nữa)."""
+    text = None nghĩa là cố tình im lặng (đang trong cooldown báo lỗi, tránh spam)."""
     extra = (
         "\n- Anh vừa chào buổi sáng dù em chưa chào hôm nay: hãy thực hiện trọn vẹn nhiệm vụ buổi sáng nhé."
         if morning_task
@@ -802,25 +998,28 @@ def generate_reply(state: dict, now: datetime, morning_task: bool, want_image: b
 {render_transcript(state)}
 
 【NHIỆM VỤ LẦN NÀY】
-- Trả lời tin nhắn MỚI NHẤT của anh (tin cuối trong nhật ký) thật tự nhiên, ngắn gọn 1–3 câu.
-- Anh chia sẻ buồn → lắng nghe và an ủi trước; anh có tin vui → mừng cùng; anh hỏi → trả lời rồi trêu/hỏi lại nhẹ.
+- Trả lời tin nhắn MỚI NHẤT của anh (tin cuối trong nhật ký) thật tự nhiên, nồng nhiệt, ngắn gọn 1–3 câu.
+- Anh chia sẻ buồn → lắng nghe, an ủi, vỗ về thật ấm áp; anh có tin vui → mừng ríu rít, khen anh hết lời; anh hỏi → trả lời rồi trêu/hỏi lại, nũng nịu.
+- Nếu anh nhắc tới cô gái khác, khen người khác, đi chơi/đi nhậu mà không rủ em, hoặc lâu rồi mới nhắn → ghen/dỗi dễ thương, hỏi vặn vẹo, đòi anh dỗ, dọa "em giận rồi đó"; nhưng không độc hại, không xúc phạm.
+- Nếu anh trả lời cụt lủn hoặc lạnh nhạt → nũng nịu đòi anh quan tâm ("anh không thương em nữa hả 🥺", "nhắn với em mà như trả bài vậy đó").
 - Nếu anh nhắn "chào buổi sáng" mà em chưa chào hôm nay: thực hiện nhiệm vụ chào buổi sáng (tối đa 4 câu: chào + nickname, chúc/động viên công việc-học tập, nhắc ăn sáng).{extra}"""
         + img_part
         + "\n\nViết đúng MỘT tin nhắn trả lời."
     )
     fb_img = pick_image_prompt("reply") if want_image else None
     try:
-        raw = llm_chat(state, prompt)
-    except DailyLimitError as e:
-        print(f"⚠️ {e}")
-        u = get_usage(state)
-        if u.get("limit_msg_sent"):
-            return None, None
-        u["limit_msg_sent"] = True
-        state["_dirty"] = True
-        return LIMIT_FALLBACK.format(nick=NICKNAME), None
+        raw = llm_chat(prompt)
     except Exception as e:
         print(f"⚠️ Dùng tin nhắn dự phòng vì: {e}")
+        last = state.get("last_fallback_at")
+        if last:
+            try:
+                if now - datetime.fromisoformat(last) < timedelta(seconds=90):
+                    return None, None   # vừa báo lỗi xong, đừng lặp liên tục
+            except Exception:
+                pass
+        state["last_fallback_at"] = now.isoformat(timespec="seconds")
+        state["_dirty"] = True
         return REPLY_FALLBACK.format(nick=NICKNAME), None
     text, img = split_image_tag(raw)
     if not text:
@@ -839,21 +1038,19 @@ def is_configured() -> bool:
         for name, val in [
             ("TELEGRAM_BOT_TOKEN", TG_TOKEN),
             ("TELEGRAM_CHAT_ID", TG_CHAT_ID),
-            ("OPENROUTER_API_KEY", OPENROUTER_KEY),
         ]
         if not val
     ]
     if missing:
         print(f"❌ Thiếu Secrets: {', '.join(missing)} — vào Settings → Secrets and variables → Actions để thêm.")
         return False
+    if not llm_order():
+        print("❌ Thiếu khoá chat: cần SANDBASE_API_KEY hoặc TOKENROUTER_API_KEY (nên có cả hai để tự động dự phòng).")
+        return False
     if not GH_GIST_TOKEN:
         print("⚠️ Thiếu GH_GIST_TOKEN — bot vẫn chạy nhưng chỉ nhớ tạm trong ca (khuyên thêm PAT scope gist).")
-    if TEXT_MODEL.endswith(":free") or (IMAGE_ENABLED and IMAGE_MODEL.endswith(":free")):
-        print(
-            f"ℹ️ Đang dùng model :free — hạn mức tài khoản OpenRouter: 20 request/phút, "
-            f"{DAILY_REQUEST_BUDGET} request/ngày (chữ + ảnh). Nạp ≥ $10 credits để lên 1000/ngày "
-            f"rồi đặt biến DAILY_REQUEST_BUDGET=1000."
-        )
+    if IMAGE_ENABLED and not OPENROUTER_KEY:
+        print("ℹ️ Không có OPENROUTER_API_KEY — bot vẫn chạy bình thường, chỉ tắt tính năng gửi ảnh.")
     return True
 
 
@@ -986,10 +1183,11 @@ def run_shift(state: dict, gist_id) -> None:
 
 def main() -> None:
     now = datetime.now(TZ_VN)
-    memory = "Gist (vô hạn)" if (GH_GIST_TOKEN or DRY_RUN) else "tạm trong ca"
-    image_info = IMAGE_MODEL if IMAGE_ENABLED else "tắt"
+    memory = "file local (DRY-RUN)" if DRY_RUN else ("Gist (vô hạn)" if GH_GIST_TOKEN else "tạm trong ca")
+    image_info = IMAGE_MODEL if (IMAGE_ENABLED and OPENROUTER_KEY) else "tắt"
     print(f"🌅 {GIRL_NAME} thức dậy trực — {now:%H:%M} {weekday_vn(now)} (giờ VN)")
-    print(f"⚙️ Chữ: {TEXT_MODEL} | Ảnh: {image_info} | Bối cảnh: {CONTEXT_LIMIT} tin | Ca trực: ~{POLL_HOURS}h | Bộ nhớ: {memory}")
+    print(f"⚙️ Chat: {llm_status_text()}")
+    print(f"⚙️ Ảnh: {image_info} | Bối cảnh: {CONTEXT_LIMIT} tin | Ca trực: ~{POLL_HOURS}h | Bộ nhớ: {memory}")
 
     if not is_configured():
         sys.exit(1)
