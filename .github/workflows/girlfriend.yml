@@ -1,44 +1,44 @@
 name: "💌 Bạn gái luôn online"
 
 # ═══════════════════════════════════════════════════════════════
-# KIẾN TRÚC "TRỰC TỔNG ĐÀI" (bản 2.0):
-#   - 6 ca trực/ngày, mỗi ca ~3h48m ⇒ phủ ~24/7
-#   - Mỗi ca: long-poll Telegram → anh nhắn lúc nào, Bơ trả lời
-#     trong vài GIÂY (không còn chờ lịch như bản cũ)
-#   - Tin nhắn chủ động 8h / 13h / 18h / 23h (giờ VN) do chính ca
-#     trực gửi đúng giờ; nếu lỡ trễ sẽ được "gửi bù" kèm lời xin lỗi
-#   - Nhật ký trò chuyện lưu ở SECRET GIST (qua GH_GIST_TOKEN)
-#     ⇒ repo public mà tin nhắn vẫn kín đáo
-#   - Bộ não chữ : baidu/ernie-5.5-flash-preview:free   (OpenRouter)
-#   - Ảnh gửi kèm: recraft/recraft-v4.1-flash-v2:free    (OpenRouter, ảnh em "chụp")
-#     ⚠️ Model :free giới hạn 20 request/phút, 50 request/NGÀY cho cả tài khoản
-#        (1000/ngày nếu đã nạp tổng cộng ≥ $10 credits → đặt DAILY_REQUEST_BUDGET=1000).
-#     ⚠️ Bản :free của Recraft được báo ngừng từ 28/11/2026 → đổi IMAGE_MODEL thành
-#        recraft/recraft-v4.1-flash-v2 (trả phí ~$0.007/ảnh) hoặc đặt IMAGE_ENABLED=0.
+# KIẾN TRÚC "TRỰC TỔNG ĐÀI NỐI ĐUÔI" (bản 3.0) — online 24/7, KHÔNG hở:
+#   - Mỗi ca trực ~5h45m (job GitHub tối đa 6h). Lịch cron cứ 2 giờ lại
+#     xếp 1 ca mới vào HÀNG CHỜ; ca cũ trực xong là ca mới lên ngay
+#     (cancel-in-progress: false → không bao giờ cắt ngang ca đang trực).
+#   - Khoảng "hở" giữa 2 ca chỉ còn ~30–60 giây khởi động. Tin anh nhắn
+#     trong lúc đó được Telegram giữ lại và trả lời ngay khi ca mới lên.
+#   - Anh nhắn lúc nào, em trả lời trong vài giây (long-poll Telegram).
+#   - Tin chủ động 8h / 13h / 18h / 23h (giờ VN) + tin "nhớ anh" khi hai đứa
+#     im lặng lâu (xem MISS_YOU_* bên dưới).
+#   - Nhật ký trò chuyện lưu ở SECRET GIST (GH_GIST_TOKEN) ⇒ repo public vẫn kín đáo.
+#   - Bộ não chữ : baidu/ernie-5.5-flash-preview:free  (OpenRouter) → dự phòng openrouter/free
+#   - Ảnh gửi kèm: recraft/recraft-v4.1-flash-v2:free   (OpenRouter /images)
 #
-# KHUNG GIỜ CA (cron theo UTC, VN = UTC + 7):
-#   00/04/08/12/16/20 UTC = 07/11/15/19/23/03 giờ VN
-#   Giữa 2 ca có khoảng nghỉ ~12 phút — tin nhắn gửi trong lúc đó
-#   được trả lời ngay khi ca sau bắt đầu.
+# ⚠️ Để chạy 24/7 miễn phí, repo phải để PUBLIC (repo private chỉ có 2000 phút/tháng,
+#    trong khi 24/7 cần ~43.000 phút/tháng).
+# ⚠️ Model :free giới hạn 20 request/phút, 50 request/NGÀY cho cả tài khoản
+#    (1000/ngày nếu đã nạp tổng cộng ≥ $10 credits → đặt DAILY_REQUEST_BUDGET=1000).
+#    Bot chat nhiều sẽ chạm trần 50/ngày rất nhanh — muốn "luôn online" thật sự
+#    thì nên nạp ≥ $10 hoặc dùng model trả phí rẻ qua biến TEXT_MODEL.
 # ═══════════════════════════════════════════════════════════════
 
 on:
   schedule:
-    - cron: "0 */4 * * *"   # 6 ca trực/ngày (07h, 11h, 15h, 19h, 23h, 03h giờ VN)
-  workflow_dispatch:        # nút "Run workflow" để chạy thử thủ công
+    - cron: "17 */2 * * *"  # xếp ca mới vào hàng chờ mỗi 2 giờ (lệch phút :17 cho đỡ kẹt giờ cao điểm)
+  workflow_dispatch:        # nút "Run workflow" để chạy thử/khởi động ngay lập tức
 
 permissions:
   contents: write           # dùng cho file keepalive
 
 concurrency:
   group: girlfriend-bot
-  cancel-in-progress: true  # ca mới lên thì ca cũ về, không tranh nhau getUpdates
+  cancel-in-progress: false # KHÔNG hủy ca đang trực: ca mới chờ, ca cũ xong là ca mới lên ngay
 
 jobs:
   tructongdai:
     name: "💌 Bơ trực tổng đài"
     runs-on: ubuntu-latest
-    timeout-minutes: 235    # chắc chắn dừng trước khi ca sau bắt đầu (4h)
+    timeout-minutes: 355    # giới hạn cứng của GitHub là 360 phút
     steps:
       - name: "📥 Lấy code"
         uses: actions/checkout@v4
@@ -61,12 +61,23 @@ jobs:
           NICKNAME: ${{ vars.NICKNAME }}         # em gọi anh là gì (mặc định: anh yêu)
           GIRL_NAME: ${{ vars.GIRL_NAME }}       # tên của em (mặc định: Bơ)
           CONTEXT_LIMIT: ${{ vars.CONTEXT_LIMIT }} # số tin đọc lại khi trả lời (mặc định: 50)
-          POLL_HOURS: ${{ vars.POLL_HOURS }}     # độ dài ca trực (mặc định: 3.8)
-          TEXT_MODEL: ${{ vars.TEXT_MODEL }}     # model chữ (mặc định: baidu/ernie-5.5-flash-preview:free)
+          POLL_HOURS: ${{ vars.POLL_HOURS }}     # độ dài ca trực (mặc định: 5.75, tối đa 5.8)
+          TEXT_MODEL: ${{ vars.TEXT_MODEL }}     # model chữ, có thể nhiều model cách nhau dấu phẩy (mặc định: baidu/ernie-5.5-flash-preview:free)
           IMAGE_MODEL: ${{ vars.IMAGE_MODEL }}   # model ảnh (mặc định: recraft/recraft-v4.1-flash-v2:free)
-          IMAGE_ENABLED: ${{ vars.IMAGE_ENABLED }}                     # 0 = tắt gửi ảnh (mặc định: 1)
-          IMAGE_PROACTIVE_CHANCE: ${{ vars.IMAGE_PROACTIVE_CHANCE }}   # xác suất kèm ảnh ở tin 8h/13h/18h/23h (mặc định: 1.0)
-          IMAGE_REPLY_CHANCE: ${{ vars.IMAGE_REPLY_CHANCE }}           # xác suất kèm ảnh khi trả lời anh (mặc định: 0.15)
-          IMAGE_DAILY_MAX: ${{ vars.IMAGE_DAILY_MAX }}                 # tối đa ảnh/ngày (mặc định: 10)
-          DAILY_REQUEST_BUDGET: ${{ vars.DAILY_REQUEST_BUDGET }}       # hạn mức request/ngày của tài khoản (mặc định: 50; nạp ≥$10 → 1000)
+          # ── Phong cách của em ──
+          FLIRT_LEVEL: ${{ vars.FLIRT_LEVEL }}       # tán tỉnh 0–3 (mặc định: 2)
+          JEALOUS_LEVEL: ${{ vars.JEALOUS_LEVEL }}   # ghen 0–2 (mặc định: 1; 0 = không ghen)
+          # ── Em tự nhắn khi hai đứa im lặng lâu ──
+          MISS_YOU_ENABLED: ${{ vars.MISS_YOU_ENABLED }}             # 0 = tắt (mặc định: 1)
+          MISS_YOU_AFTER_HOURS: ${{ vars.MISS_YOU_AFTER_HOURS }}     # im lặng ≥ N giờ thì nhắn (mặc định: 3)
+          MISS_YOU_MAX_PER_DAY: ${{ vars.MISS_YOU_MAX_PER_DAY }}     # tối đa tin/ngày (mặc định: 3)
+          MISS_YOU_START_HOUR: ${{ vars.MISS_YOU_START_HOUR }}       # chỉ nhắn từ giờ này, giờ VN (mặc định: 9)
+          MISS_YOU_END_HOUR: ${{ vars.MISS_YOU_END_HOUR }}           # …đến giờ này (mặc định: 22)
+          SILENCE_NOTICE_HOURS: ${{ vars.SILENCE_NOTICE_HOURS }}     # anh im ≥ N giờ rồi mới rep → em hờn/ghen nhẹ (mặc định: 2)
+          # ── Ảnh & hạn mức ──
+          IMAGE_ENABLED: ${{ vars.IMAGE_ENABLED }}                     # 0 = tắt gửi ảnh
+          IMAGE_PROACTIVE_CHANCE: ${{ vars.IMAGE_PROACTIVE_CHANCE }}   # xác suất kèm ảnh ở tin 8h/13h/18h/23h
+          IMAGE_REPLY_CHANCE: ${{ vars.IMAGE_REPLY_CHANCE }}           # xác suất kèm ảnh khi trả lời anh
+          IMAGE_DAILY_MAX: ${{ vars.IMAGE_DAILY_MAX }}                 # tối đa ảnh/ngày
+          DAILY_REQUEST_BUDGET: ${{ vars.DAILY_REQUEST_BUDGET }}       # hạn mức request/ngày của tài khoản (50 free; nạp ≥$10 → 1000)
         run: python src/main.py
