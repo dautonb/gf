@@ -2,29 +2,6 @@
 # -*- coding: utf-8 -*-
 """
 Bơ 💌 — Bạn gái ảo LUÔN ONLINE nhắn tin qua Telegram (bản 3.0)
-===============================================================
-- "Bộ não"    : OpenRouter → baidu/ernie-5.5-flash-preview:free   (soạn tin nhắn chữ)
-- "Đôi mắt"   : OpenRouter → recraft/recraft-v4.1-flash-v2:free    (ảnh em "chụp" gửi anh)
-- "Điện thoại": Telegram Bot API (long-polling, trả lời trong vài giây)
-- "Nhà ở"     : GitHub Actions — ca trực dài ~5h45m xếp hàng nối đuôi nhau ⇒ 24/7, không hở
-- "Ký ức"     : Secret Gist (nhớ TẤT CẢ tin nhắn, không lộ trong repo)
-
-Mỗi ca trực, em:
-  1. Gửi bù các tin nhắn chủ động đã đến giờ (8h / 13h / 18h / 23h giờ VN) — kèm ảnh.
-  2. Online liên tục: anh nhắn lúc nào là em trả lời lúc đó (thỉnh thoảng kèm ảnh,
-     hoặc khi anh xin ảnh).
-  3. Anh im lặng lâu thì em tự nhắn trước: nhớ anh, thả thính, ghen nhẹ.
-  4. Tự động lưu nhật ký vào Gist sau mỗi lượt trò chuyện.
-
-Phong cách: ngọt ngào + tán tỉnh (FLIRT_LEVEL) + ghen nhẹ dễ thương (JEALOUS_LEVEL).
-
-⚠️ GIỚI HẠN CỦA MODEL FREE TRÊN OPENROUTER
-   • 20 request/phút và 50 request/NGÀY (lên 1000/ngày nếu đã nạp tổng cộng ≥ $10 credits).
-   • Hạn mức tính chung cho CẢ chữ lẫn ảnh, và request lỗi cũng bị tính.
-   → Bot đếm request; tin chữ luôn được ưu tiên, ảnh chỉ gửi khi hạn mức còn dư.
-   • Biến thể ":free" của Recraft được OpenRouter báo sẽ ngừng từ 28/11/2026. Khi đó đổi biến
-     IMAGE_MODEL thành "recraft/recraft-v4.1-flash-v2" (trả phí ~$0.007/ảnh).
-
 Chạy thử trên máy (không cần key, KHÔNG gửi tin thật):
   DRY_RUN=1 python src/main.py
 """
@@ -69,7 +46,7 @@ GH_GIST_TOKEN = os.environ.get("GH_GIST_TOKEN", "").strip()   # PAT (scope gist)
 
 OPENROUTER_BASE = (os.environ.get("OPENROUTER_BASE_URL") or "https://openrouter.ai/api/v1").rstrip("/")
 # Có thể liệt kê nhiều model, ngăn cách bằng dấu phẩy: model đầu lỗi/biến mất → tự chuyển sang model kế.
-TEXT_MODEL = (os.environ.get("TEXT_MODEL") or "baidu/ernie-5.5-flash-preview:free").strip()
+TEXT_MODEL = (os.environ.get("TEXT_MODEL") or "prime-intellect/intellect-4:free").strip()
 TEXT_MODELS = [m.strip() for m in TEXT_MODEL.split(",") if m.strip()]
 # Luôn có lưới an toàn cuối cùng: router free của OpenRouter (tự chọn model free đang sống).
 if _env_flag("TEXT_FALLBACK_FREE", True) and "openrouter/free" not in TEXT_MODELS:
@@ -92,7 +69,7 @@ IMAGE_STYLE = (os.environ.get("IMAGE_STYLE") or
                "casual smartphone photo, natural soft light, warm cozy tone, no text, no watermark").strip()
 
 # Hạn mức request/ngày của TÀI KHOẢN OpenRouter (50 nếu chưa nạp $10; 1000 nếu đã nạp ≥ $10).
-DAILY_REQUEST_BUDGET = _env_num("DAILY_REQUEST_BUDGET", 100, int)
+DAILY_REQUEST_BUDGET = _env_num("DAILY_REQUEST_BUDGET", 300, int)
 # Phần hạn mức luôn để dành cho tin chữ — ảnh chỉ được tạo khi số request đã dùng < budget − reserve.
 IMAGE_RESERVE = _env_num("IMAGE_RESERVE", 100, int)
 
@@ -110,12 +87,12 @@ JEALOUS_LEVEL = min(2, max(0, _env_num("JEALOUS_LEVEL", 1, int)))    # 0 không 
 
 # ── Em tự nhắn trước khi hai đứa im lặng lâu ──
 MISS_YOU_ENABLED = _env_flag("MISS_YOU_ENABLED", True)
-MISS_YOU_AFTER_HOURS = _env_num("MISS_YOU_AFTER_HOURS", 3, float)    # im lặng ≥ N giờ thì em nhắn trước
-MISS_YOU_MAX_PER_DAY = _env_num("MISS_YOU_MAX_PER_DAY", 3, int)
-MISS_YOU_START_HOUR = _env_num("MISS_YOU_START_HOUR", 9, int)        # chỉ nhắn trong khung giờ này (giờ VN)
-MISS_YOU_END_HOUR = _env_num("MISS_YOU_END_HOUR", 22, int)
-MISS_YOU_MAX_UNANSWERED = _env_num("MISS_YOU_MAX_UNANSWERED", 5, int)  # em nhắn liền N tin mà anh chưa rep → thôi, không làm phiền
-SILENCE_NOTICE_HOURS = _env_num("SILENCE_NOTICE_HOURS", 2, float)    # anh im ≥ N giờ rồi mới rep → em hờn/ghen nhẹ
+MISS_YOU_AFTER_HOURS = _env_num("MISS_YOU_AFTER_HOURS", 1, float)    # im lặng ≥ N giờ thì em nhắn trước
+MISS_YOU_MAX_PER_DAY = _env_num("MISS_YOU_MAX_PER_DAY", 300, int)
+MISS_YOU_START_HOUR = _env_num("MISS_YOU_START_HOUR", 6, int)        # chỉ nhắn trong khung giờ này (giờ VN)
+MISS_YOU_END_HOUR = _env_num("MISS_YOU_END_HOUR", 23, int)
+MISS_YOU_MAX_UNANSWERED = _env_num("MISS_YOU_MAX_UNANSWERED", 50000, int)  # em nhắn liền N tin mà anh chưa rep → thôi, không làm phiền
+SILENCE_NOTICE_HOURS = _env_num("SILENCE_NOTICE_HOURS", 1, float)    # anh im ≥ N giờ rồi mới rep → em hờn/ghen nhẹ
 
 DRY_RUN = os.environ.get("DRY_RUN", "").lower() in ("1", "true", "yes")
 
